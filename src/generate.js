@@ -32,13 +32,14 @@ import { scopeDescription } from "./scope-description.js";
 import { sinceArguments, prepareSinceData, sinceSlug, sincePrompt } from "./since-input.js";
 import { withTaskProgress } from "./task-progress.js";
 import { validateOrRepairWalkthrough } from "./walkthrough-repair.js";
+import { resolveOpenCodeAgent } from "./opencode-agent.js";
 import { extractJSONCandidates } from "./json-extract.js";
 import { researchRepository } from "./repository-research.js";
 import { TEACHING_INSTRUCTIONS, repositoryContext } from "./repository-explanation.js";
 import { withCodeTools } from "./walkthrough-tools.js";
 import { ensureRepoSnapshot } from "./repo-snapshot.js";
 import { citationProblems, repairCitations, gitRevisionReader } from "./citation-check.js";
-import { AGENT_LABEL, formatCodexUsage, resolveAIProvider, runAgent } from "./ai-provider.js";
+import { AGENT_LABEL, formatAgentUsage, resolveAIProvider, runAgent, chainFallback } from "./ai-provider.js";
 import { hasCli } from "./provider-config.js";
 import { looksLikeBranchName, resolveBranchToPR } from "./resolve-branch.js";
 import { Agent as UndiciAgent } from "undici";
@@ -47,10 +48,17 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const AI_PROVIDER = resolveAIProvider();
 const execAsync = promisify(execFile);
 const GH_OPTIONS = { encoding: "utf-8", maxBuffer: 50 * 1024 * 1024, timeout: 30000 };
+// Research and investigation ride on the Codex CLI for the other providers; an
+// OpenCode review runs every task — including those two — on OpenCode itself.
+const REPO_TASK_PROVIDER = AI_PROVIDER === "opencode" ? "opencode" : "codex";
+// For OpenCode the selected agent joins the fingerprint (cache identity covers
+// it, like the model); other providers' entries stay byte-identical.
+const opencodeAgent = (provider, task) => provider === "opencode" ? { agent: resolveOpenCodeAgent(task, process.env) || "build" } : {};
 const MODEL_TASKS = {
-  research: { provider: "codex", ...getTaskConfig("codex", "research") },
-  generation: getTaskConfig(AI_PROVIDER, "generation"), patch: getTaskConfig(AI_PROVIDER, "patch"),
-  investigation: { provider: "codex", ...getTaskConfig("codex", "investigation") },
+  research: { provider: REPO_TASK_PROVIDER, ...getTaskConfig(REPO_TASK_PROVIDER, "research"), ...opencodeAgent(REPO_TASK_PROVIDER, "research") },
+  generation: { ...getTaskConfig(AI_PROVIDER, "generation"), ...opencodeAgent(AI_PROVIDER, "generation") },
+  patch: { ...getTaskConfig(AI_PROVIDER, "patch"), ...opencodeAgent(AI_PROVIDER, "patch") },
+  investigation: { provider: REPO_TASK_PROVIDER, ...getTaskConfig(REPO_TASK_PROVIDER, "investigation"), ...opencodeAgent(REPO_TASK_PROVIDER, "investigation") },
 };
 const CONFIG_FINGERPRINT = configFingerprint(AI_PROVIDER, MODEL_TASKS);
 
@@ -94,16 +102,19 @@ function runAgentWithProgress(options) {
 }
 
 // The Claude provider calls the API directly, so the fallback that runAgent
-// gives the CLI runners happens here: a failed request reruns through Codex.
-async function withCodexFallback(apiCall, agentOptions) {
+// gives the CLI runners happens here: the request reruns on the next provider
+// in the forward-only chain (Codex, or OpenCode when Codex is absent). Generation
+// never uses this wrapper: it is provider-pinned on every provider.
+async function withChainFallback(apiCall, agentOptions) {
   try {
     return await apiCall();
   } catch (err) {
-    if (process.env.REVIEW_AI_FALLBACK === "off" || !hasCli("codex")) throw err;
-    log("WARN", `Claude API failed (${err.message}); running the task with Codex instead.`);
+    const secondary = chainFallback("claude", process.env);
+    if (process.env.REVIEW_AI_FALLBACK === "off" || !secondary) throw err;
+    log("WARN", `Claude API failed (${err.message}); running the task with ${AGENT_LABEL[secondary]} instead.`);
     let usage = null;
-    const text = await runAgentWithProgress({ cwd: tmpdir(), ...agentOptions, provider: "codex", fallback: false, onUsage: (u) => { usage = u; } });
-    log("INFO", `Codex fallback response: ${text.length} characters, ${formatCodexUsage(usage)}`);
+    const text = await runAgentWithProgress({ cwd: tmpdir(), ...agentOptions, provider: secondary, fallback: false, onUsage: (u) => { usage = u; } });
+    log("INFO", `${AGENT_LABEL[secondary]} fallback response: ${text.length} characters, ${formatAgentUsage(usage)}`);
     return text;
   }
 }
@@ -232,10 +243,10 @@ async function repairJSONWithAI(text, client) {
         userPrompt: text,
         task: "repair",
         cwd: tmpdir(),
-        onUsage: (usage) => log("INFO", `Repair response: ${formatCodexUsage(usage)}`),
+        onUsage: (usage) => log("INFO", `Repair response: ${formatAgentUsage(usage)}`),
       });
     } else {
-      fixed = await withCodexFallback(async () => {
+      fixed = await withChainFallback(async () => {
         const stream = client.messages.stream({
           model: getTaskConfig("claude", "repair").model,
           max_tokens: 64000,
@@ -961,10 +972,11 @@ Generate the walkthrough JSON. Important reminders:
         ...codeLookupAgentOptions(lookup),
         task: "generation",
         outputSchema: WALKTHROUGH_SCHEMA,
+        fallback: false,
         onUsage: (u) => { usage = u; },
       });
-      log("INFO", `${AGENT_LABEL[AI_PROVIDER]} response: ${text.length} characters, ${formatCodexUsage(usage)}`);
-    } else text = await withCodexFallback(async () => {
+      log("INFO", `${AGENT_LABEL[AI_PROVIDER]} response: ${text.length} characters, ${formatAgentUsage(usage)}`);
+    } else {
       let response;
       try {
         // Use streaming to prevent TCP read timeouts on large diffs.
@@ -990,8 +1002,8 @@ Generate the walkthrough JSON. Important reminders:
         }
         throw err;
       }
-      return extractText(response);
-    }, { systemPrompt: SYSTEM_PROMPT, userPrompt, task: "generation", outputSchema: WALKTHROUGH_SCHEMA, ...codeLookupAgentOptions(lookup) });
+      text = extractText(response);
+    }
   } finally {
     await lookup?.cleanup();
   }
@@ -1060,7 +1072,7 @@ Generate the walkthrough JSON. Important reminders:
   // immediately — mark every tip pending; the viewer polls as they resolve.
   if (walkthrough.review_tips?.length) {
     walkthrough.review_tips = walkthrough.review_tips.map((t) =>
-      typeof t === "string" ? { tip: t, pending: true } : { ...t, pending: true }
+      typeof t === "string" ? { tip: t, pending: true, investigationProvider: AI_PROVIDER } : { ...t, pending: true, investigationProvider: AI_PROVIDER }
     );
   }
 
@@ -1298,8 +1310,8 @@ Return ONLY the JSON patch. Include all schema fields, using empty arrays and nu
         outputSchema: PATCH_SCHEMA,
         onUsage: (u) => { usage = u; },
       });
-      log("INFO", `${AGENT_LABEL[AI_PROVIDER]} patch response: ${text.length} characters, ${formatCodexUsage(usage)}`);
-    } else text = await withCodexFallback(async () => {
+      log("INFO", `${AGENT_LABEL[AI_PROVIDER]} patch response: ${text.length} characters, ${formatAgentUsage(usage)}`);
+    } else text = await withChainFallback(async () => {
       const response = await sendWithCodeLookup(client, {
         model: getTaskConfig("claude", "patch").model,
         output_config: { effort: getTaskConfig("claude", "patch").effort, format: { type: "json_schema", schema: PATCH_SCHEMA } },
@@ -1357,7 +1369,7 @@ Return ONLY the JSON patch. Include all schema fields, using empty arrays and nu
   sanitizeWalkthroughDiagrams(merged);
   if (merged.review_tips?.length) {
     merged.review_tips = merged.review_tips.map((t) =>
-      typeof t === "string" ? { tip: t, pending: true } : { ...t, pending: true }
+      typeof t === "string" ? { tip: t, pending: true, investigationProvider: AI_PROVIDER } : { ...t, pending: true, investigationProvider: AI_PROVIDER }
     );
   }
 
@@ -1551,8 +1563,8 @@ async function main() {
   const reused = !forceRegenerate && canReuseCache(cached, prData, CONFIG_FINGERPRINT);
   const retryTips = reused ? structuredClone((walkthrough.review_tips || []).filter(shouldInvestigateTip)) : [];
   walkthrough.review_tips = (walkthrough.review_tips || []).map((tip) => {
-    if (!reused && !unchangedPatch) return { tip: typeof tip === "string" ? tip : tip.tip, pending: true };
-    return shouldInvestigateTip(tip) ? { ...(typeof tip === "string" ? { tip } : tip), pending: true } : tip;
+    if (!reused && !unchangedPatch) return { tip: typeof tip === "string" ? tip : tip.tip, pending: true, investigationProvider: AI_PROVIDER };
+    return shouldInvestigateTip(tip) ? { ...(typeof tip === "string" ? { tip } : tip), pending: true, investigationProvider: (typeof tip === "string" ? null : tip.investigationProvider) || AI_PROVIDER } : tip;
   });
 
   // Bundle the walkthrough with the raw diff and PR metadata
@@ -1617,7 +1629,7 @@ async function main() {
       env: { ...process.env, REVIEW_AI_PROVIDER: AI_PROVIDER },
     });
     child.unref();
-    console.log(`\n⟳ ${AI_PROVIDER === "codex" ? "Codex" : "Claude Code"} is investigating ${pendingCount} review tip${pendingCount === 1 ? "" : "s"} against the full code in the background (pid ${child.pid})`);
+    console.log(`\n⟳ ${AI_PROVIDER === "claude" ? "Claude Code" : AGENT_LABEL[AI_PROVIDER]} is investigating ${pendingCount} review tip${pendingCount === 1 ? "" : "s"} against the full code in the background (pid ${child.pid})`);
     console.log(`  The viewer will update automatically as results arrive.`);
   }
 }

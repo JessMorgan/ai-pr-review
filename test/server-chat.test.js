@@ -104,6 +104,7 @@ test('a Claude API chat that fails before answering is answered by Codex', async
     taskConfig: () => ({ model: 'chat-model', effort: 'low' }),
     anthropicClient: () => ({ messages: { stream: () => (async function* () { throw new Error('credit balance is too low'); })() } }),
     runAgent: async options => { args = options; return 'from codex'; },
+    chainFallback: () => 'codex',
   });
   await withServer(handler, async url => {
     const response = await fetch(url, post({ message: 'Explain' }));
@@ -179,4 +180,64 @@ test('Claude chat reads the reviewed head through the agent and keeps the API fo
     assert.equal(await (await fetch(url, post({ message: 'Who calls this?', sectionId: 'section' }))).text(), 'from the hunks');
   });
   assert.equal(apiCalls, 1);
+});
+
+test('the chat retry lands on OpenCode when Codex is absent from the chain', async () => {
+  let args;
+  const handler = createChatHandler({ root: '/review', resolveAIProvider: provider => provider,
+    loadContext: async () => ({ provider: 'claude', systemPrompt: 'actual code' }),
+    taskConfig: () => ({ model: 'chat-model', effort: 'low' }),
+    anthropicClient: () => ({ messages: { stream: () => (async function* () { throw new Error('credit balance is too low'); })() } }),
+    runAgent: async options => { args = options; return 'from opencode'; },
+    chainFallback: () => 'opencode',
+  });
+  await withServer(handler, async url => {
+    const response = await fetch(url, post({ message: 'Explain' }));
+    assert.equal(await response.text(), 'from opencode');
+    assert.equal(args.provider, 'opencode');
+  });
+});
+
+test('with no later provider the chat retry rethrows the original API failure', async () => {
+  const handler = createChatHandler({ root: '/review', resolveAIProvider: provider => provider,
+    loadContext: async () => ({ provider: 'claude', systemPrompt: 'actual code' }),
+    taskConfig: () => ({ model: 'chat-model', effort: 'low' }),
+    anthropicClient: () => ({ messages: { stream: () => (async function* () { throw new Error('credit balance is too low'); })() } }),
+    runAgent: async () => { throw new Error('must not run an agent without a chain target'); },
+    chainFallback: () => null,
+  });
+  await withServer(handler, async url => {
+    const response = await fetch(url, post({ message: 'Explain' }));
+    assert.match(await response.text(), /credit balance is too low/);
+  });
+});
+
+test('REVIEW_AI_FALLBACK=off makes a failed Claude API chat fail, not chain', async () => {
+  process.env.REVIEW_AI_FALLBACK = 'off';
+  try {
+    const handler = createChatHandler({ root: '/review', resolveAIProvider: provider => provider,
+      loadContext: async () => ({ provider: 'claude', systemPrompt: 'actual code' }),
+      taskConfig: () => ({ model: 'chat-model', effort: 'low' }),
+      anthropicClient: () => ({ messages: { stream: () => (async function* () { throw new Error('credit balance is too low'); })() } }),
+      runAgent: async () => { throw new Error('must not run any fallback agent'); },
+      chainFallback: () => { throw new Error('must not consult the chain'); },
+    });
+    await withServer(handler, async url => {
+      const response = await fetch(url, post({ message: 'Explain' }));
+      assert.match(await response.text(), /credit balance is too low/);
+    });
+  } finally { delete process.env.REVIEW_AI_FALLBACK; }
+});
+
+test('a chat handler constructed without chainFallback surfaces the original API error', async () => {
+  const handler = createChatHandler({ root: '/review', resolveAIProvider: provider => provider,
+    loadContext: async () => ({ provider: 'claude', systemPrompt: 'actual code' }),
+    taskConfig: () => ({ model: 'chat-model', effort: 'low' }),
+    anthropicClient: () => ({ messages: { stream: () => (async function* () { throw new Error('credit balance is too low'); })() } }),
+    runAgent: async () => { throw new Error('must not answer without an injected chain'); },
+  });
+  await withServer(handler, async url => {
+    const response = await fetch(url, post({ message: 'Explain' }));
+    assert.match(await response.text(), /credit balance is too low/);
+  });
 });

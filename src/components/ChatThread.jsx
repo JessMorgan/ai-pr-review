@@ -1,4 +1,5 @@
 import { h } from "preact";
+import { chatAssistantName } from "../agent-labels.js";
 import { useState, useRef, useEffect } from "preact/hooks";
 import { signal } from "@preact/signals";
 import { data, currentSectionIndex } from "../state";
@@ -60,7 +61,7 @@ export function ChatThread() {
   const currentSection = sections[currentSectionIndex.value] || null;
   const sectionId = currentSection?.id || null;
   const aiProvider = d?.meta?.aiProvider || "claude";
-  const assistantName = aiProvider === "codex" ? "Codex" : "Claude";
+  const assistantName = chatAssistantName(aiProvider);
 
   // Messages for current section
   const threadMessages = chatMessages.value.filter(m => m.sectionId === sectionId);
@@ -215,7 +216,7 @@ export function ChatThread() {
           <div class={`chat-msg chat-msg-${msg.role}`} key={msg.id}>
             <div class="chat-msg-header">
               <div class={`chat-msg-avatar chat-msg-avatar-${msg.role}`}>
-                {msg.role === "user" ? "Y" : "C"}
+                {msg.role === "user" ? "Y" : assistantName[0]}
               </div>
               <span class="chat-msg-name">{msg.role === "user" ? "You" : assistantName}</span>
               <span class="chat-msg-time">{formatTime(msg.timestamp)}</span>

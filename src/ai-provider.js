@@ -24,6 +24,11 @@ export const AGENT_LABEL = { codex: "Codex", claude: "Claude Code", opencode: "O
 // the walkthrough to the provider recorded in its metadata.
 const FALLBACK_ORDER = ["claude", "codex", "opencode"];
 
+// The single secondary a task may fall to: the first available provider later
+// in the fixed order. Exported for call sites that bypass runAgent (direct-API
+// patch/repair wrapper, the chat retry).
+export function chainFallback(primary, env) { return fallbackCandidate(primary, env); }
+
 function fallbackCandidate(primary, env) {
   const index = FALLBACK_ORDER.indexOf(primary);
   return index >= 0 ? FALLBACK_ORDER.slice(index + 1).find((name) => hasCli(name, env)) || null : null;
@@ -176,10 +181,14 @@ export function parseCodexEvents(stdout) {
   return { usage, failure };
 }
 
-export function formatCodexUsage(usage) {
+export function formatAgentUsage(usage) {
   if (!usage) return "usage unavailable";
-  return `${usage.input} input (${usage.cachedInput} cached) / ${usage.output} output tokens`;
+  const base = `${usage.input} input (${usage.cachedInput} cached) / ${usage.output} output tokens`;
+  return usage.cost ? `${base} / $${usage.cost.toFixed(4)}` : base;
 }
+
+// Compat alias for external consumers; the source itself uses formatAgentUsage.
+export const formatCodexUsage = formatAgentUsage;
 
 function codexFailure(code, stderr, prompt, eventFailure) {
   const detail = (eventFailure || codexErrorDetail(stderr, prompt)).slice(0, 400);

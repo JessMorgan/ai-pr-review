@@ -153,7 +153,7 @@ export async function readSource(context, { path, line = 1, revision = "head", f
 export async function explainRepository(
   review,
   scope,
-  { runner = runAgent, cacheDir, signal, message, onActivity, focus, context: suppliedContext, history = [], research = false } = {},
+  { runner = runAgent, cacheDir, signal, message, onActivity, onUsage, focus, context: suppliedContext, history = [], research = false } = {},
 ) {
   const selection = explanationScope(review, scope);
   const context = suppliedContext || await repositoryContext(review.meta, review.diff, cacheDir);
@@ -180,6 +180,7 @@ Return JSON with title, markdown and references (path, line, revision head/base)
         userPrompt,
         outputSchema: EXPLANATION_SCHEMA,
         onActivity,
+        onUsage,
         signal,
       }),
       review.meta.aiProvider === "opencode" ? "OpenCode" : "Model",

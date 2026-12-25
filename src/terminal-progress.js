@@ -12,6 +12,7 @@ const names = {
   "Repairing walkthrough": "Repair references",
   "Codex task": "Codex",
   "Claude Code task": "Claude Code",
+  "OpenCode task": "OpenCode",
 };
 const stages = Object.keys(names)
   .map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
@@ -133,7 +134,7 @@ export function createTerminalProgress({
         return;
       }
       if (
-        /^Sending to Codex CLI|^Researching implementation and invariants concurrently|^Researching repository in one read-only pass/.test(
+        /^Sending to (?:Codex|OpenCode) CLI|^Researching implementation and invariants concurrently|^Researching repository in one read-only pass/.test(
           line,
         )
       ) {

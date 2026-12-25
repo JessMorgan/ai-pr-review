@@ -75,11 +75,13 @@ process.stdin.on('end', () => {
   const schema = JSON.parse(fs.readFileSync(args[args.indexOf('--output-schema') + 1], 'utf8'));
   const task = prompt.includes('Repair invalid walkthrough references.') ? 'semanticRepair' : schema.required.includes('markdown') ? 'research' : schema.required.includes('status') ? 'investigation' : schema.required.includes('updated_sections') ? 'patch' : 'generation';
   record(task, {prompt, cwd: process.cwd()});
+  if (task === 'generation' && state.generationFailure) { console.error('ERROR: simulated generation failure'); process.exit(1); }
   const result = task === 'research' ? {title:'Research',markdown:'The value is replaced. Preserve the exported contract.',references:[{path:'example.js',line:1,revision:'head'}]} : task === 'investigation' ? {status:'verified',finding:'example.js:1 contains the expected change',evidence:{files:['example.js:1'],tests:[{command:'static inspection',outcome:'not-run',detail:'The exported constant is directly visible in the source'}]}} : state[task === 'patch' ? 'patch' : task === 'semanticRepair' && state.repairedWalkthrough ? 'repairedWalkthrough' : 'walkthrough'];
   fs.writeFileSync(args[args.indexOf('--output-last-message') + 1], JSON.stringify(result));
   console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:100,output_tokens:50}}));
 });
 `, { mode: 0o755 });
+  writeFileSync(join(bin, "opencode"), "#!/usr/bin/env node\nconst fs = require('node:fs');\nfs.appendFileSync(process.env.FIXTURE_CALLS, JSON.stringify({ kind: 'opencode', args: process.argv.slice(2) }) + '\\n');\nprocess.exit(1);\n", { mode: 0o755 });
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const inherited = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("REVIEW_") && key !== "ANTHROPIC_API_KEY"));
   const env = { ...inherited, PATH: `${bin}:${process.env.PATH}`, REVIEW_AI_PROVIDER: "codex", REVIEW_ORIGINAL_CWD: invoking,
@@ -480,4 +482,15 @@ test("GitHub since mode never fetches the whole PR diff, comments or per-commit 
   const scoped = JSON.parse(readFileSync(join(f.tool, "public/walkthroughs", `${slug}.json`), "utf8"));
   assert.equal(scoped.meta.diffBaseSha, reviewed);
   assert.match(scoped.diff, /-export const value = 2;/);
+});
+
+test("generation is provider-pinned: a failed Codex generation never reaches another provider", async t => {
+  const f = fixture(t);
+  f.update({ generationFailure: true });
+  const result = await f.run(["https://github.com/example/repo/pull/9"]);
+  assert.notEqual(result.code, 0);
+  const kinds = f.calls().map(c => c.kind);
+  assert.ok(kinds.includes("generation"), "the generation attempt itself is recorded");
+  assert.equal(f.calls().filter(c => c.kind === "generation").length, 1, "exactly one generation attempt — no silent provider switch");
+  assert.ok(!kinds.includes("opencode"), "the failed generation must not fall forward to OpenCode");
 });

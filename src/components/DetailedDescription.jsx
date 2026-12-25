@@ -1,4 +1,5 @@
 import { h } from "preact";
+import { providerLabel } from "../agent-labels.js";
 import { signal } from "@preact/signals";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { data } from "../state";
@@ -191,7 +192,7 @@ function DescriptionPanel({ scope, identity }) {
       </details>
     );
   // Explanations saved before the provider was recorded all came from Codex.
-  const agentName = state.result?.provider === "claude" ? "Claude Code" : "Codex";
+  const agentName = providerLabel(state.result?.provider);
   return (
     <div
       className="description-overlay"

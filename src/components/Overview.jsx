@@ -1,4 +1,5 @@
 import { h } from "preact";
+import { tipProgressText } from "../agent-labels.js";
 import { useRef } from "preact/hooks";
 import { data } from "../state";
 import { md, linkFileRefs } from "../utils";
@@ -46,7 +47,7 @@ export function Overview() {
                   <div className="tip-content">
                     <span className="tip-text" dangerouslySetInnerHTML={{ __html: linkFileRefs(md(tipText)) }} />
                     {pending
-                      ? <span className="tip-finding tip-finding-pending">{t.investigationProvider === "claude" ? "Claude Code is checking the full code…" : "Codex is checking the full code and running relevant tests…"}</span>
+                      ? <span className="tip-finding tip-finding-pending">{tipProgressText(t.investigationProvider)}</span>
                       : finding && <span className="tip-finding" dangerouslySetInnerHTML={{ __html: linkFileRefs(md(finding)) }} />}
                     {!pending && (blocked || complete) && <span className="tip-finding">
                       {blocked ? "Check blocked · retries on the next review run" : status === "concern" ? "Full-code check complete · issue confirmed" : "Full-code check complete"}

@@ -173,3 +173,34 @@ test("small and homogeneous changes keep one pass, while partitioned files retai
     1,
   );
 });
+
+test("research reports accumulated usage through the injected report sink", async (t) => {
+  const f = await fixture(t);
+  const reported = [];
+  const explain = async (_review, _scope, options) => {
+    options.onUsage?.({ input: 100, cachedInput: 5, output: 10, reasoningOutput: 2, cost: 0.004 });
+    return result(_scope.focus || { files: ['algorithm.ts'] });
+  };
+  await researchRepository(f.review, { ...f.options, report: (m) => reported.push(m), explain });
+  const line = reported.find((m) => typeof m === "string" && m.startsWith("Repository research usage:"));
+  assert.ok(line, "the usage INFO line must reach the report sink");
+  assert.match(line, /200 input|400 input/);
+  assert.match(line, /\$0\.00/);
+});
+
+test("research reports usage before rethrowing a failed pass", async (t) => {
+  const f = await fixture(t);
+  const reported = [];
+  let calls = 0;
+  const explain = async (_review, _scope, options) => {
+    options.onUsage?.({ input: 50, output: 5 });
+    if (++calls === 2) throw new Error("simulated pass failure");
+    return result(_scope.focus || { files: ['algorithm.ts'] });
+  };
+  await assert.rejects(
+    researchRepository(f.review, { ...f.options, report: (m) => reported.push(m), explain }),
+    /simulated pass failure/,
+  );
+  assert.ok(reported.some((m) => typeof m === "string" && m.startsWith("Repository research usage:")),
+    "billed usage must be reported even when a sibling pass failed");
+});
