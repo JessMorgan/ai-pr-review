@@ -2,7 +2,7 @@
 
 ## What This Is
 
-An AI-narrated interactive code review tool. Takes a PR diff, uses Claude or Codex to generate a structured walkthrough that guides the reviewer through the changes in logical narrative order, then renders it as an interactive web app where the reviewer can read every line of code, track their progress, and interact with GitHub (comments, approvals).
+An AI-narrated interactive code review tool. Takes a PR diff, uses Claude, Codex or OpenCode to generate a structured walkthrough that guides the reviewer through the changes in logical narrative order, then renders it as an interactive web app where the reviewer can read every line of code, track their progress, and interact with GitHub (comments, approvals).
 
 ## Core Principle
 
@@ -24,7 +24,7 @@ An AI-narrated interactive code review tool. Takes a PR diff, uses Claude or Cod
 ┌─────────────────────────────────────────────────┐
 │  CLI Generator (src/generate.js)                │
 │  - Fetches PR data + git history via gh CLI     │
-│  - Sends diff + history to Claude or Codex     │
+│  - Sends diff + history to the AI provider     │
 │  - Outputs structured JSON                      │
 └──────────────────────┬──────────────────────────┘
                        │ walkthrough-data.json
@@ -62,8 +62,9 @@ src/
   generate.js              — CLI walkthrough generator (Node-side)
   resolve-info-tips.js     — CLI background resolver, invoked by generate.js after
                              writing the walkthrough when review_tips have
-                             pending or blocked entries. Every tip is checked by
-                             Codex against full code in a disposable worktree, with
+                             pending or blocked entries. Every tip is checked by the
+                             review's provider against full code in a disposable
+                             worktree (Codex/OpenCode with shell; Claude read-only), with
                              focused local tests and a ten-minute total per-tip deadline.
   styles.css               — All styles (unchanged from pre-Preact)
   components/
@@ -295,8 +296,9 @@ The system prompt follows a structural change philosophy inspired by difftastic:
 - Stale review banner: on view, fetches current PR head; if it differs from `meta.headSha`, displays new commits and diff totals. Generation checks both base and head after fetching the diff, retries moving revisions up to three times and fails if it cannot establish a stable snapshot.
 - Input-aware cache: reuse requires matching source/input provenance, base/head revisions, title/body, provider, task model/effort configuration and prompt version. Cache hits retain generation identity/time and refresh comments/reviews; older caches regenerate once. Local reviews cover committed HEAD, excluding dirty changes; patch paths resolve from the invoking directory and cache identity includes their path/content. `--diff` investigation reconstructs a best-effort private worktree from invoking committed HEAD plus the stored patch (or confirms the patch already exists with a reverse check); original patch-base provenance remains unknown, and unsafe reconstruction blocks the check.
 - Incremental re-review: a linear head advance on the same source, branch, base and configuration can use the delta against the cached head. A rewind/divergent head triggers full generation. An eligible empty delta reuses the narrative under a new generation with tip checks repeated. Small deltas (≤30KB, ≤8 affected files) use a JSON patch from the selected provider, merged by `applyWalkthroughPatch` and validated against the current full diff. Larger/unavailable deltas and invalid patches fall back to full generation.
-- Structured output: both providers receive schemas; local semantic validation checks unique section identifiers and hunk endpoints against the real diff (old-side for deleted files), and derives complete file coverage. Malformed responses first use local syntax repair, then the provider's repair task (Claude defaults to Haiku 4.5). Failed responses are retained under `logs/`.
-- Explicit task configuration: Codex defaults to `gpt-6.1-sol`; Claude defaults to `claude-opus-5-5`. Chat uses low effort, generation/patch use medium, and full-code investigations use high. Per-task environment overrides beat provider-wide settings. These defaults are not a comparative live-model benchmark; see README configuration for details and execution limitations.
+- Structured output: all providers receive schemas (OpenCode via prompt-embedded schema; Claude and Codex natively); local semantic validation checks unique section identifiers and hunk endpoints against the real diff (old-side for deleted files), and derives complete file coverage. Malformed responses first use local syntax repair, then the provider's repair task (Claude defaults to Haiku 4.5). Failed responses are retained under `logs/`.
+- Explicit task configuration: Codex defaults to `gpt-6.1-sol`, Claude to `claude-opus-5-5`, OpenCode to `hi-c/hi-c/muse-glimmer-1.5:30b`. On Claude and Codex, chat uses low effort, generation/patch use medium, and full-code investigations use high; OpenCode runs at the selected model's default effort unless an effort override is configured. Per-task environment overrides beat provider-wide settings; OpenCode effort maps to the model's `#variant` suffix and its selected agent joins the cache fingerprint. These defaults are not a comparative live-model benchmark; see README configuration for details and execution limitations.
+- OpenCode provider (ADR-0001/0002): every task runs hermetically (`--standalone` private server, tool-owned injected config with the user's provider catalog, agents and skills re-injected, prompt over stdin, archived sessions); hard policy denies cover edit/write/shell/web on every task but investigation; investigations write only inside their disposable worktree, under a `bwrap` OS sandbox where present and behind an empirical four-attempt scope probe that refuses the machine otherwise; research and explanation use read-only tools to protect shared pinned snapshots. Fallback is forward-only (Claude → Codex → OpenCode, one secondary); generation is provider-pinned outright, so `meta.aiProvider` always names the true author. Structured output for OpenCode rides prompt-embedded schema plus the shared extraction/repair pipeline (no native schema flag upstream).
 
 ### Remaining Gaps
 1. No streaming generation / in-browser generation
