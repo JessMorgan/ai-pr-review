@@ -74,14 +74,14 @@ test("prompt re-asks on invalid input and accepts names", async () => {
   const term = terminal(["maybe", "claude"]);
   const choice = await chooseProvider({ env: env(), interactive: true, toolRoot, ...term });
   assert.equal(choice.provider, "claude");
-  assert.match(term.transcript(), /Please answer 1 \(Claude\) or 2 \(Codex\)/);
+  assert.match(term.transcript(), /Please answer 1 \(Claude\), 2 \(Codex\) or 3 \(OpenCode\)/);
 });
 
 test("pressing enter takes the suggestion, which prefers an available provider", async () => {
   const codexOnly = terminal([""]);
   const e = env({ PATH: binWithCodex });
   assert.equal((await chooseProvider({ env: e, interactive: true, toolRoot, ...codexOnly })).provider, "codex");
-  assert.match(codexOnly.transcript(), /Choose 1 or 2 \[2\]/);
+  assert.match(codexOnly.transcript(), /Choose 1, 2 or 3 \[2\]/);
 
   rmSync(join(dir, "config"), { recursive: true });
   const withKey = terminal([""]);

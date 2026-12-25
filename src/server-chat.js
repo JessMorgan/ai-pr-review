@@ -25,7 +25,7 @@ export function createChatHandler({ root, runAgent, resolveAIProvider, taskConfi
           systemPrompt = buildChatContext(review, body.sectionId, undefined, { repository: true }).systemPrompt;
         } catch { /* The snapshot is optional; the diff-only prompt says what is missing. */ }
       }
-      const useAgent = provider === 'codex' || allowShell;
+      const useAgent = provider !== 'claude' || allowShell;
       const client = useAgent ? null : anthropicClient();
       if (abort.signal.aborted) return;
       timer = setTimeout(() => abort.abort(), timeout);

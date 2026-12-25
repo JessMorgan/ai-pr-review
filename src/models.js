@@ -2,12 +2,21 @@
 const TASKS = new Set(["generation", "patch", "verification", "investigation", "chat", "repair", "research", "explanation"]);
 const CODEX_EFFORTS = new Set(["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
 const CLAUDE_EFFORTS = new Set(["low", "medium", "high", "xhigh", "max"]);
+const OPENCODE_DEFAULT_MODEL = "hi-c/hi-c/muse-glimmer-1.5:30b";
 
 export function getTaskConfig(provider, task = "generation", env = process.env) {
-  if (provider !== "codex" && provider !== "claude") throw new Error(`Unsupported AI provider: ${provider}`);
+  if (!["codex", "claude", "opencode"].includes(provider)) throw new Error(`Unsupported AI provider: ${provider}`);
   if (!TASKS.has(task)) throw new Error(`Unsupported AI task: ${task}`);
   const prefix = `REVIEW_${provider.toUpperCase()}`;
   const stage = `${prefix}_${task.toUpperCase()}`;
+  if (provider === "opencode") {
+    // OpenCode expresses reasoning effort as a model-specific #variant suffix, so the
+    // effort value is a free-form variant name (validated at spawn) and the default
+    // is no variant at all — the model's own default reasoning budget.
+    const model = env[`${stage}_MODEL`] || env[`${prefix}_MODEL`] || OPENCODE_DEFAULT_MODEL;
+    const effort = env[`${stage}_EFFORT`] || env[`${prefix}_EFFORT`] || null;
+    return { model, effort };
+  }
   const defaultModel = provider === "codex" ? "gpt-6.1-sol"
     : task === "repair" ? "claude-haiku-4-5-20251001" : "claude-opus-5-5";
   const defaultEffort = task === "chat" ? "low" : ["investigation", "research", "explanation"].includes(task) ? "high" : "medium";

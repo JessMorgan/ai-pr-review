@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 import { parse } from "diff2html";
 import { ensureRepoSnapshot, createInvestigationWorkspace } from "./repo-snapshot.js";
+import { parseJSONResponse } from "./json-extract.js";
 import { resolveAIProvider, runAgent } from "./ai-provider.js";
 import { runCommand, HttpError } from "./server-http.js";
 
@@ -169,7 +170,7 @@ Shared research (may be incomplete): ${review.research?.markdown || ""}
 Diff (may be truncated; full source is available):\n${review.diff.slice(0, 150_000)}
 ${message ? `Prior discussion:\n${JSON.stringify(history)}\nFollow-up question: ${message}` : research ? "Produce architectural research notes for the walkthrough writer. Focus on difficult concepts and include worked examples, invariant explanations and a proposed teaching order. Keep under 5000 words unless the research assignment specifies a smaller budget." : "Write a detailed teaching narrative, usually 800–1800 words for a difficult section. Be proportionate for simple files. Explain the design rather than listing hunks. Use markdown headings, tables and real short code excerpts where helpful."}
 Return JSON with title, markdown and references (path, line, revision head/base). Every important code claim needs a reference. Deduplicate references and select at most 100 important source locations. Keep markdown under 100,000 characters; return a nonempty title and markdown. Do not use markdown links; cite file:line in prose.`;
-    const result = JSON.parse(
+    const result = parseJSONResponse(
       await runner({
         provider: review.meta.aiProvider,
         task: research ? "research" : "explanation",
@@ -181,6 +182,7 @@ Return JSON with title, markdown and references (path, line, revision head/base)
         onActivity,
         signal,
       }),
+      review.meta.aiProvider === "opencode" ? "OpenCode" : "Model",
     );
     if (
       typeof result.title !== "string" ||

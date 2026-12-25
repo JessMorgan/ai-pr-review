@@ -32,6 +32,7 @@ import { scopeDescription } from "./scope-description.js";
 import { sinceArguments, prepareSinceData, sinceSlug, sincePrompt } from "./since-input.js";
 import { withTaskProgress } from "./task-progress.js";
 import { validateOrRepairWalkthrough } from "./walkthrough-repair.js";
+import { extractJSONCandidates } from "./json-extract.js";
 import { researchRepository } from "./repository-research.js";
 import { TEACHING_INSTRUCTIONS, repositoryContext } from "./repository-explanation.js";
 import { withCodeTools } from "./walkthrough-tools.js";
@@ -211,19 +212,6 @@ function extractText(response) {
 // can emit several fenced blocks (e.g. a small skeleton sketched before the
 // real one), so taking the first fence silently truncates the walkthrough —
 // callers try candidates in size order against a shape check instead.
-function extractJSONCandidates(text) {
-  const candidates = [];
-  const fenceRe = /```(?:json)?\s*([\s\S]*?)```/g;
-  let m;
-  while ((m = fenceRe.exec(text))) {
-    if (m[1].trim()) candidates.push(m[1].trim());
-  }
-  const braceMatch = text.match(/\{[\s\S]*\}/);
-  if (braceMatch) candidates.push(braceMatch[0]);
-  candidates.push(text.trim());
-  return [...new Set(candidates)].sort((a, b) => b.length - a.length);
-}
-
 function dumpRawResponse(text, label) {
   const dumpPath = resolve(LOG_DIR, `raw-response-${label}-${new Date().toISOString().replace(/[:.]/g, "-")}.txt`);
   try {
@@ -233,12 +221,12 @@ function dumpRawResponse(text, label) {
 }
 
 async function repairJSONWithAI(text, client) {
-  log("INFO", `Local repair failed — asking ${AI_PROVIDER === "codex" ? "Codex" : "Claude"} to fix the JSON...`);
+  log("INFO", `Local repair failed — asking ${AI_PROVIDER === "claude" ? "Claude" : AGENT_LABEL[AI_PROVIDER]} to fix the JSON...`);
   try {
     const systemPrompt =
       "You are a JSON repair tool. The user provides a malformed JSON document. Return ONLY the corrected JSON — no commentary, no markdown fences. Preserve all content exactly; only fix syntax errors (unescaped quotes inside strings, raw newlines inside strings, missing/trailing commas, control characters).";
     let fixed;
-    if (AI_PROVIDER === "codex") {
+    if (AI_PROVIDER !== "claude") {
       fixed = await runAgentWithProgress({
         systemPrompt,
         userPrompt: text,
@@ -266,7 +254,7 @@ async function repairJSONWithAI(text, client) {
     }
     return null;
   } catch (err) {
-    log("WARN", `${AI_PROVIDER === "codex" ? "Codex" : "Claude"} repair failed: ${err.message}`);
+    log("WARN", `${AI_PROVIDER === "claude" ? "Claude" : AGENT_LABEL[AI_PROVIDER]} repair failed: ${err.message}`);
     return null;
   }
 }
@@ -959,12 +947,12 @@ Generate the walkthrough JSON. Important reminders:
 - Mermaid diagrams: raw mermaid syntax only, do NOT wrap in \`\`\`mermaid code fences
 - file_map must include every file in the diff${largePRSummary ? " (including summarized/filtered files — mark them with a note that diff was omitted or auto-excluded)" : ""}`;
 
-  log("INFO", `Sending to ${AI_PROVIDER === "codex" ? "Codex CLI" : "Claude API"}...`);
+  log("INFO", `Sending to ${AI_PROVIDER === "claude" ? "Claude API" : AGENT_LABEL[AI_PROVIDER] + " CLI"}...`);
   log("INFO", `Diff size: ${(focusedDiff.length / 1024).toFixed(1)}KB${largePRSummary ? ` (focused from ${(prData.diff.length / 1024).toFixed(1)}KB)` : ""}`);
 
   let text;
   try {
-    if (AI_PROVIDER === "codex") {
+    if (AI_PROVIDER !== "claude") {
       let usage = null;
       text = await runAgentWithProgress({
         systemPrompt: SYSTEM_PROMPT,
@@ -975,7 +963,7 @@ Generate the walkthrough JSON. Important reminders:
         outputSchema: WALKTHROUGH_SCHEMA,
         onUsage: (u) => { usage = u; },
       });
-      log("INFO", `Codex response: ${text.length} characters, ${formatCodexUsage(usage)}`);
+      log("INFO", `${AGENT_LABEL[AI_PROVIDER]} response: ${text.length} characters, ${formatCodexUsage(usage)}`);
     } else text = await withCodexFallback(async () => {
       let response;
       try {
@@ -1038,7 +1026,7 @@ Generate the walkthrough JSON. Important reminders:
       log("WARN", `Local repair failed. Raw response dumped to: ${dumpPath}`);
       walkthrough = await repairJSONWithAI(candidate, client);
       if (walkthrough) {
-        log("INFO", `JSON repaired via ${AI_PROVIDER === "codex" ? "Codex" : "Claude (Haiku)"}`);
+        log("INFO", `JSON repaired via ${AI_PROVIDER === "claude" ? "Claude (Haiku)" : AGENT_LABEL[AI_PROVIDER]}`);
       } else {
         throw new Error(
           `Failed to parse walkthrough JSON: ${e1.message}\n` +
@@ -1299,7 +1287,7 @@ Return ONLY the JSON patch. Include all schema fields, using empty arrays and nu
 
   let text;
   try {
-    if (AI_PROVIDER === "codex") {
+    if (AI_PROVIDER !== "claude") {
       let usage = null;
       text = await runAgentWithProgress({
         systemPrompt,
@@ -1310,7 +1298,7 @@ Return ONLY the JSON patch. Include all schema fields, using empty arrays and nu
         outputSchema: PATCH_SCHEMA,
         onUsage: (u) => { usage = u; },
       });
-      log("INFO", `Codex patch response: ${text.length} characters, ${formatCodexUsage(usage)}`);
+      log("INFO", `${AGENT_LABEL[AI_PROVIDER]} patch response: ${text.length} characters, ${formatCodexUsage(usage)}`);
     } else text = await withCodexFallback(async () => {
       const response = await sendWithCodeLookup(client, {
         model: getTaskConfig("claude", "patch").model,
