@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { hash, inputHash } from "./cache-policy.js";
 import { getTaskConfig } from "./models.js";
-import { resolveAIProvider } from "./ai-provider.js";
+import { resolveAIProvider, formatAgentUsage } from "./ai-provider.js";
 import { acquireFileLock } from "./review-storage.js";
 import { explainRepository, repositoryContext, readSource } from "./repository-explanation.js";
 import { withTaskProgress } from "./task-progress.js";
@@ -116,6 +116,14 @@ export async function researchRepository(
         ? "Researching implementation and invariants concurrently (2 read-only passes)."
         : "Researching repository in one read-only pass.",
     );
+    // Fixed accumulator shape matching the runners' usage contract; new keys
+    // need adding here to count them.
+    let researchUsage = null;
+    const recordUsage = (u) => {
+      if (!u) return;
+      researchUsage ??= { input: 0, cachedInput: 0, output: 0, reasoningOutput: 0, cost: 0 };
+      for (const key of Object.keys(researchUsage)) researchUsage[key] += u[key] || 0;
+    };
     const passes = await Promise.allSettled(
       plan.map((pass) =>
         withTaskProgress(
@@ -124,13 +132,14 @@ export async function researchRepository(
             explain(
               review,
               { kind: "pr" },
-              { research: true, focus: pass.focus, context, cacheDir, signal, onActivity },
+              { research: true, focus: pass.focus, context, cacheDir, signal, onActivity, onUsage: recordUsage },
             ),
           { report },
         ),
       ),
     );
     const failure = passes.find((pass) => pass.status === "rejected");
+    if (researchUsage) report(`Repository research usage: ${formatAgentUsage(researchUsage)}`);
     if (failure) throw failure.reason;
     if (signal?.aborted) throw new Error("Research cancelled");
     const results = passes.map((pass) => pass.value);

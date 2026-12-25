@@ -499,3 +499,14 @@ test("OpenCode task config defaults to the pinned Muse reference with no variant
   assert.throws(() => getTaskConfig("opencode", "nope"), /Unsupported AI task: nope/);
   assert.throws(() => getTaskConfig("gemini", "chat"), /Unsupported AI provider: gemini/);
 });
+
+test("formatAgentUsage renders cost only when present and keeps the legacy alias", async () => {
+  const { formatAgentUsage, formatCodexUsage } = await import("../src/ai-provider.js");
+  const base = { input: 10, cachedInput: 2, output: 3, reasoningOutput: 1 };
+  assert.equal(formatAgentUsage(null), "usage unavailable");
+  assert.equal(formatAgentUsage(undefined), "usage unavailable");
+  assert.equal(formatAgentUsage(base), "10 input (2 cached) / 3 output tokens");
+  assert.equal(formatAgentUsage({ ...base, cost: 0 }), "10 input (2 cached) / 3 output tokens");
+  assert.match(formatAgentUsage({ ...base, cost: 0.0123 }), / \$0\.0123$/);
+  assert.equal(formatCodexUsage, formatAgentUsage);
+});

@@ -140,3 +140,14 @@ test("repair keeps prose and diagrams it was not asked to change, and undoes dou
   assert.equal(repaired.sections[0].narrative, original.sections[0].narrative);
   assert.equal(repaired.sections[0].hunks[0].startLine, 1);
 });
+
+test("a fenced repair response parses instead of killing the repair loop", async () => {
+  let calls = 0;
+  const runner = async () => {
+    calls++;
+    return "The corrected walkthrough follows:\n```json\n" + JSON.stringify(walkthrough(1)) + "\n```";
+  };
+  const repaired = await validateOrRepairWalkthrough(walkthrough(100), diff, { runner });
+  assert.equal(calls, 1);
+  assert.equal(repaired.sections[0].hunks[0].startLine, 1);
+});

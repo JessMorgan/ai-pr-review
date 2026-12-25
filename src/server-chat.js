@@ -2,7 +2,7 @@ import { tmpdir } from 'node:os';
 import { readJsonBody, HttpError, sendError } from './server-http.js';
 import { loadChatContext, chatMessages, buildChatContext } from './chat-context.js';
 
-export function createChatHandler({ root, runAgent, resolveAIProvider, taskConfig, anthropicClient,
+export function createChatHandler({ root, runAgent, resolveAIProvider, taskConfig, anthropicClient, chainFallback,
   loadContext = loadChatContext, repository = null, timeout = 5 * 60_000 }) {
   return async (req, res) => {
     const abort = new AbortController();
@@ -56,9 +56,13 @@ export function createChatHandler({ root, runAgent, resolveAIProvider, taskConfi
             if (event.type === 'content_block_delta' && event.delta?.text) { emitted = true; res.write(event.delta.text); }
           }
         } catch (err) {
-          // A failed API request that has not answered yet is retried through Codex.
+          // A failed API request that has not answered yet is retried on the
+          // next provider in the forward-only chain (Codex, or OpenCode when absent).
           if (emitted || abort.signal.aborted) throw err;
-          try { await answerWithAgent('codex', { fallback: false }); } catch { throw err; }
+          if (process.env.REVIEW_AI_FALLBACK === 'off') throw err;
+          const secondary = typeof chainFallback === 'function' ? chainFallback('claude') : null;
+          if (!secondary) throw err;
+          try { await answerWithAgent(secondary, { fallback: false }); } catch { throw err; }
         }
       }
       if (abort.signal.aborted) throw new HttpError(504, 'Chat request timed out or was disconnected');

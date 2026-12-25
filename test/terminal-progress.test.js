@@ -31,6 +31,18 @@ test("parallel progress retains distinct rows and updates them in place with ela
     f.display.close();
   }
 });
+test("OpenCode dispatch lines are suppressed in live mode like Codex's, while the Claude API line shows", () => {
+  const f = fixture(true);
+  try {
+    f.display.line("Sending to Codex CLI...");
+    f.display.line("Sending to OpenCode CLI...");
+    f.display.line("Sending to Claude API...");
+    const text = f.read();
+    assert.doesNotMatch(text, /Codex CLI|OpenCode CLI/);
+    assert.match(text, /Sending to Claude API/);
+  } finally { f.display.close(); }
+});
+
 test("plain output stays streaming and contains no renderer ANSI controls", () => {
   const f = fixture(false);
   const line = "Repository research still running (1m 0s). 10/10 source commands finished.";

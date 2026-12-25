@@ -3,16 +3,6 @@ import { accessSync, constants, existsSync, statSync, mkdirSync, mkdtempSync, re
 import { tmpdir } from "os";
 import { dirname, isAbsolute, join, resolve } from "path";
 
-function canExec(cmd, env) {
-  if (!cmd) return false;
-  const okFile = (path) => { try { accessSync(path, constants.X_OK); return statSync(path).isFile(); } catch { return false; } };
-  if (isAbsolute(cmd) || cmd.includes("/")) return okFile(cmd);
-  for (const dir of (env.PATH || "").split(":")) {
-    if (!dir) continue;
-    if (okFile(join(dir, cmd))) return true;
-  }
-  return false;
-}
 import { fileURLToPath } from "url";
 import { getTaskConfig } from "./models.js";
 import { QUOTA_EXHAUSTED } from "./agent-failure.js";
@@ -36,6 +26,17 @@ export function buildSandboxArgs({ workDir, tempDir, env }) {
 const OPENCODE_TIMEOUT_MS = 15 * 60 * 1000;
 const OPENCODE_RETRY_DELAYS_MS = [15_000, 45_000, 90_000];
 const TOOL_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+function canExec(cmd, env) {
+  if (!cmd) return false;
+  const okFile = (path) => { try { accessSync(path, constants.X_OK); return statSync(path).isFile(); } catch { return false; } };
+  if (isAbsolute(cmd) || cmd.includes("/")) return okFile(cmd);
+  for (const dir of (env.PATH || "").split(":")) {
+    if (!dir) continue;
+    if (okFile(join(dir, cmd))) return true;
+  }
+  return false;
+}
+
 // Failures that mean the run was never correctly configured: retrying cannot help.
 const OPENCODE_SETUP_FAILURE =
   /model unavailable|no model is available|invalid model reference|variant unavailable|not logged in|invalid api key|authentication|unauthorized|\b401\b|unknown (?:option|argument)/i;
@@ -214,7 +215,8 @@ export async function probeInvestigationScope({ cwd, env, model, agent, timeoutM
   let effectiveModel;
   try { effectiveModel = resolveOpenCodeModel("investigation", env, { model }); } catch { effectiveModel = String(model); }
   const effectiveSandbox = "REVIEW_OPENCODE_SANDBOX_CMD" in env ? (env.REVIEW_OPENCODE_SANDBOX_CMD || "none") : (sandboxBinary(env) ? "bwrap" : "none");
-  const probeKey = `${effectiveSandbox}::${effectiveModel}::${agent || ""}`;
+  const effectiveAgent = agent || resolveOpenCodeAgent("investigation", env) || "";
+  const probeKey = `${effectiveSandbox}::${effectiveModel}::${effectiveAgent}`;
   const cached = scopeProbes.get(probeKey);
   if (cached) return cached;
   const probe = (async () => {
@@ -239,7 +241,7 @@ export async function probeInvestigationScope({ cwd, env, model, agent, timeoutM
       // The probe run itself failed: surface the real cause (setup, timeout,
       // transient, abort) and let a later investigation retry — never mislabel
       // a broken run as a scoping refusal.
-      rmSync(scratch, { recursive: true, force: true });
+      try { rmSync(scratch, { recursive: true, force: true }); } catch {}
       for (const f of [insideC, insideD]) { try { rmSync(f, { force: true }); } catch {} }
       throw err;
     }

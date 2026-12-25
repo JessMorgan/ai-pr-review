@@ -4,7 +4,7 @@ import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { acquireFileLock, updateReviewTip, sameReview, shouldInvestigateTip } from "./review-storage.js";
 import { createInvestigationWorkspace, safeRepoPath } from "./repo-snapshot.js";
-import { resolveAIProvider, runAgent } from "./ai-provider.js";
+import { resolveAIProvider, runAgent, formatAgentUsage } from "./ai-provider.js";
 
 const directory = dirname(fileURLToPath(import.meta.url));
 const logs = resolve(directory, "..", "logs");
@@ -81,7 +81,7 @@ ${diff.slice(0, 16000)}
 
 Return ONLY JSON {"status":"verified|concern|info","finding":"specific conclusion with file:line references","evidence":{"files":["path:line"],"tests":[{"command":"exact command run or proposed","outcome":"passed|failed|not-run","detail":"observed result, or exact blocker"}]}}.
 verified means the check is addressed or not an issue after inspecting the full code. concern means a concrete issue remains; explain the failure and evidence. info means a required check is blocked by unavailable environment/external context; describe exactly what is missing. Run tests whenever feasible; if static analysis completely settles a check and no runtime test is useful, record not-run with that specific reason. Never claim a test passed unless it ran. An infrastructure failure is not a code verdict.${provider === "claude" ? "\n\nThis run has read-only file tools and no shell: settle the check from the source, and record each relevant test as not-run with the exact command that would check it." : ""}`;
-    const usage = { input: 0, output: 0, cachedInput: 0 };
+    const usage = { input: 0, output: 0, cachedInput: 0, reasoningOutput: 0, cost: 0 };
     let verdict;
     let request = prompt;
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -132,7 +132,7 @@ async function main() {
         if (!await publish(tip, { status: tip.status || "info", pending: true, resolved: false, investigationState: "running", investigationProvider: provider }, { startInvestigation: true })) continue;
         const verdict = await investigate(expected.meta, tip, expected.meta.repositoryPath || process.argv[3] || process.cwd(), expected.diff || "");
         await publish(tip, verdict);
-        log(`${tip.tip.slice(0, 80)}: ${verdict.investigationState} / ${verdict.status}`);
+        log(`${tip.tip.slice(0, 80)}: ${verdict.investigationState} / ${verdict.status} (${formatAgentUsage(verdict.usage)})`);
       }
     }
     const results = await Promise.allSettled(Array.from({ length: Math.min(CONCURRENCY, tips.length) }, worker));
