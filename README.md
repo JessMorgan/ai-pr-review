@@ -10,7 +10,7 @@ An AI-powered code review tool that turns pull requests into interactive, narrat
 
 Reading a 30-file PR is hard. You see lines added and removed, but not the *story* — which changes are foundational, which are mechanical follow-through, and how the pieces connect. Good PR authors write descriptions, but the description and the diff are separate experiences.
 
-This tool bridges them. It uses Claude or Codex, whichever you choose, to analyze the full PR — diffs, commit history, file ages, existing review comments — and produces a structured walkthrough that sequences the changes for progressive understanding. The walkthrough is rendered as an interactive review UI where you can read the narrative, inspect the diffs, post comments, and submit your review — all in one place.
+This tool bridges them. It uses Claude, Codex or OpenCode, whichever you choose, to analyze the full PR — diffs, commit history, file ages, existing review comments — and produces a structured walkthrough that sequences the changes for progressive understanding. The walkthrough is rendered as an interactive review UI where you can read the narrative, inspect the diffs, post comments, and submit your review — all in one place.
 
 ## Quick start
 
@@ -24,7 +24,7 @@ cp .env.example .env   # for Claude: put your Anthropic API key in .env
 ./bin/review https://github.com/owner/repo/pull/123
 ```
 
-The first run asks whether Claude or Codex should generate walkthroughs by default and saves the answer (see [Choosing the AI provider](#choosing-the-ai-provider)). It then fetches the PR, generates the walkthrough, starts a local viewer on http://localhost:5200 and opens it in your browser. Generation time depends on the model and PR size. An interactive terminal shows a compact live display with one row per research/writing phase, elapsed time, activity and completion state. Detailed phase messages and 30-second heartbeats remain in the log; redirected output retains plain streaming lines without animation. Activity counts are not completion estimates. Later runs reuse the walkthrough when its input, revision and model configuration match the cache.
+The first run asks whether Claude, Codex or OpenCode should generate walkthroughs by default and saves the answer (see [Choosing the AI provider](#choosing-the-ai-provider)). It then fetches the PR, generates the walkthrough, starts a local viewer on http://localhost:5200 and opens it in your browser. Generation time depends on the model and PR size. An interactive terminal shows a compact live display with one row per research/writing phase, elapsed time, activity and completion state. Detailed phase messages and 30-second heartbeats remain in the log; redirected output retains plain streaming lines without animation. Activity counts are not completion estimates. Later runs reuse the walkthrough when its input, revision and model configuration match the cache.
 
 ### Requirements
 
@@ -34,6 +34,7 @@ The first run asks whether Claude or Codex should generate walkthroughs by defau
 - At least one provider:
   - Claude: an Anthropic API key (`export ANTHROPIC_API_KEY=sk-ant-...` or add it to `.env`) for writing the walkthrough, plus the [Claude Code CLI](https://docs.claude.com/en/docs/claude-code) (`claude`, logged in) for repository research, section descriptions, repository chat and review-tip checks
   - Codex: the [Codex CLI](https://github.com/openai/codex), installed and logged in (`codex login`). Use a current CLI with `--ignore-user-config`, `--output-schema` and the feature flags described below.
+  - OpenCode: the [`opencode`](https://opencode.ai) CLI installed, with provider auth as configured (`opencode auth login`, an API key in the environment, or a provider defined in your global config — the catalog is re-injected into every run). Every task runs hermetically: a private `--standalone` server, a tool-owned injected config (your global plugins, MCP servers and permission rules are not read; your provider catalog, agents and skills directories are), the prompt over stdin, and `--archived` sessions. Investigation tasks additionally run inside a `bwrap` sandbox where available, behind an empirical scope probe — see ADR-0001.
 
 ## Explain only changes after a review or commit
 
@@ -55,7 +56,7 @@ If a full walkthrough exists at the checkpoint, it supplies historical orientati
 
 The same generation, diff renderer and static export are used. Only the baseline-to-head diff drives file counts, code hunks, research and validation; unchanged callers remain available for context. Scope banners distinguish earlier approvals from the current head. GitHub line comments and review submission are disabled for scoped reports because a delta's old-side coordinates are not the whole PR's coordinates.
 
-The explicitly invoked Claude/Codex skill is in [`skills/review-code-since`](skills/review-code-since/SKILL.md). Codex uses that directory with `allow_implicit_invocation: false`; Claude uses its `claude` subdirectory with `disable-model-invocation: true`. The shared instructions cover HTML export, provenance, prior walkthroughs and verifying colored inline diffs. Ordinary full-PR requests keep the existing workflow.
+The explicitly invoked Claude/Codex skill is in [`skills/review-code-since`](skills/review-code-since/SKILL.md). Codex uses that directory with `allow_implicit_invocation: false`; Claude uses its `claude` subdirectory with `disable-model-invocation: true`; OpenCode uses [`skills-opencode`](skills-opencode/review-code-since/SKILL.md) with `opencode/autoinvoke: false` (a pointer to the shared workflow plus OpenCode-specific notes). The shared instructions cover HTML export, provenance, prior walkthroughs and verifying colored inline diffs. Ordinary full-PR requests keep the existing workflow.
 
 ## How it works
 
@@ -75,8 +76,8 @@ The explicitly invoked Claude/Codex skill is in [`skills/review-code-since`](ski
                     └──────────┬──────────┘
                                │
                     ┌──────────▼──────────┐
-                    │   Claude or Codex   │
-                    │                     │
+                    │  Claude / Codex /   │
+                    │      OpenCode       │
                     │                     │
                     │  Structured JSON    │
                     │  walkthrough with   │
@@ -234,6 +235,7 @@ Choose the provider for walkthrough generation, patching, syntax repair and sect
 
 - **Claude** — the Anthropic API, billed to your API key, for writing; the Claude Code CLI for tasks that read the repository (research, section descriptions, repository chat, review-tip checks).
 - **Codex** — the Codex CLI on the account used by `codex login`, with explicit model and effort settings, for everything.
+- **OpenCode** — the `opencode` CLI driving every task hermetically (private `--standalone` server, tool-owned injected config, provider catalog and agents re-injected from your global config). Default model `hi-c/hi-c/muse-glimmer-1.5:30b`; a configured `REVIEW_OPENCODE[_TASK]_EFFORT` is applied as the model's `#variant` suffix. Research and explanation use read-only file tools (no shell — pinned shared snapshots must not be writable from a tool-gated sandbox); investigations write inside a disposable worktree under `bwrap` where installed (probe-gated as able when the sandbox is disabled or absent).
 
 The review records its provider, and later section chat, descriptions and tip checks for that review use the same one.
 
@@ -242,12 +244,15 @@ The first time `review` generates a walkthrough it asks which one to use by defa
 ```bash
 ./bin/review --set-default claude   # change the saved default
 ./bin/review <PR url> --codex       # override it for one run
+./bin/review <PR url> --opencode    # ...or OpenCode
 REVIEW_AI_PROVIDER=codex ./bin/review <PR url>   # override it from the environment
 ```
 
-A flag beats `REVIEW_AI_PROVIDER`, which beats the saved default. When no default is saved and there is no terminal to ask (CI, scripts, `node src/generate.js`), the tool uses Claude if an Anthropic key is available, otherwise Codex if the `codex` CLI is on `PATH`, and otherwise stops with an error. Nothing is saved in that case.
+A flag beats `REVIEW_AI_PROVIDER`, which beats the saved default. When no default is saved and there is no terminal to ask (CI, scripts, `node src/generate.js`), the tool uses Claude if an Anthropic key is available, otherwise Codex if the `codex` CLI is on `PATH`, otherwise OpenCode if the `opencode` CLI is on `PATH`, and otherwise stops with an error. Nothing is saved in that case.
 
-If a task fails with the chosen provider, it runs once with the other one, provided its CLI is installed: Claude API calls fall back to the `codex` CLI and Codex runs fall back to `claude -p`. There is no fallback once an answer has started streaming or after a cancellation. Rate limits and overload (429, 503, 529) are retried after 15s, 45s and 90s before falling back; an exhausted plan, quota or credit balance is not retried. Set `REVIEW_AI_FALLBACK=off` to fail instead.
+If a task fails with the chosen provider, it may run once on the *next* provider in a fixed forward-only order — Claude → Codex → OpenCode — provided that CLI is installed: a Claude API task falls back to the Codex CLI, or to OpenCode when Codex is absent; a Codex task falls forward to OpenCode only; an OpenCode task never switches. Generation is pinned outright on every provider: the walkthrough's recorded `aiProvider` always names its true author, and a generation failure aborts the run to be retried on the next invocation. There is no fallback once an answer has started streaming or after a cancellation. CLI-backed tasks retry rate limits and overload after 15s, 45s and 90s before falling back (all runners treat 429/503 and overloaded-error text as transient; the Claude CLI additionally maps 529); direct-API (Claude) tasks get no tool-side ladder — the SDK's own bounded retries run first, then the fallback. An exhausted plan, quota or credit balance is not retried. Set `REVIEW_AI_FALLBACK=off` to fail instead.
+
+Usage lines (`N input (N cached) / N output tokens`, with ` / $C.CCCC` appended for OpenCode runs that report a cost) appear in the generator and resolver logs and in task INFO lines; Claude direct-API generation/patch/repair log input and output without cache counts (the code-lookup rounds line does report them), and walkthrough repair logs none. On-demand descriptions, repository chat and section chat answer over streaming endpoints without a log sink, and their usage is not journalled there.
 
 A walkthrough records the provider that generated it: its chat uses the same provider, and regenerating with a different provider starts from scratch instead of patching the cached walkthrough.
 
@@ -256,9 +261,12 @@ A walkthrough records the provider that generated it: its chat uses the same pro
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `ANTHROPIC_API_KEY` | Anthropic API key, needed for Claude | — |
-| `REVIEW_AI_PROVIDER` | `claude` or `codex`; overrides the saved default | saved default |
-| `REVIEW_AI_FALLBACK` | `off` disables running a failed task with the other provider | on |
+| `REVIEW_AI_PROVIDER` | `claude`, `codex` or `opencode`; overrides the saved default | saved default |
+| `REVIEW_AI_FALLBACK` | `off` disables running a failed task on the next provider in the chain | on |
 | `REVIEW_CODEX_MODEL` | Model override for Codex tasks | `gpt-6.1-sol` |
+| `REVIEW_OPENCODE_MODEL` | Model reference for OpenCode tasks (`provider/model[#variant]`) | `hi-c/hi-c/muse-glimmer-1.5:30b` |
+| `REVIEW_OPENCODE_AGENT` / `REVIEW_OPENCODE_<TASK>_AGENT` | OpenCode agent persona per task | unset: no `--agent` is passed (CLI default persona applies; `build` is what the cache fingerprint records) |
+| `REVIEW_OPENCODE_SANDBOX_CMD` | Sandbox command for investigations (`bwrap` by default when found; empty disables — the scope probe then decides) | auto |
 | `REVIEW_CODEX_EFFORT` | Effort override for Codex tasks | task default below |
 | `REVIEW_CLAUDE_MODEL` | Model override for Claude tasks, including repair | task default below |
 | `REVIEW_CLAUDE_EFFORT` | Effort override for Claude tasks that support it | task default below |
