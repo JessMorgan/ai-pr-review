@@ -27,12 +27,13 @@ usage() {
   echo "       review --diff path/to/diff.patch"
   echo "       review --export <slug> [--output path.html] [--mode side-by-side|unified]"
   echo ""
-  echo "       review --set-default claude|codex"
+  echo "       review --set-default claude|codex|opencode"
   echo ""
   echo "Flags:"
   echo "  --claude            Use Claude for walkthrough/chat (tip checks use Codex)"
   echo "  --codex             Use Codex for walkthrough/chat and tip checks"
-  echo "  --set-default X     Save claude or codex as the default provider"
+  echo "  --opencode          Use OpenCode for every agent task (run --standalone, hermetic)"
+  echo "  --set-default X     Save claude, codex or opencode as the default provider"
   echo "  --since POINT       Explain only changes since a commit, review URL, review:USER, or last-walkthrough"
   echo "  --force             Skip the cached walkthrough and regenerate from scratch"
   echo ""
@@ -41,8 +42,10 @@ usage() {
   echo ""
   echo "Environment:"
   echo "  ANTHROPIC_API_KEY   Needed for Claude (or put it in .env)"
-  echo "  REVIEW_AI_PROVIDER  claude or codex; overrides the saved default"
+  echo "  REVIEW_AI_PROVIDER  claude, codex or opencode; overrides the saved default"
   echo "  REVIEW_CODEX_MODEL  Codex model override (default: gpt-6.1-sol)"
+  echo "  REVIEW_OPENCODE_MODEL  OpenCode model reference (default: hi-c/hi-c/muse-glimmer-1.5:30b)"
+  echo "  REVIEW_OPENCODE_AGENT  OpenCode agent override (default: the CLI's built-in)"
   echo "  REVIEW_CLAUDE_MODEL Claude model override (default: claude-opus-5-5; repair: Haiku)"
   echo "  REVIEW_MODEL        Legacy Claude override, excluding repair"
   echo "  REVIEW_CODEX_EFFORT / REVIEW_CLAUDE_EFFORT  Provider-wide reasoning override"
@@ -62,11 +65,11 @@ SETS_DEFAULT=""
 REVIEW_ARGS=()
 while [ $# -gt 0 ]; do
   case "$1" in
-    --claude|--codex) PROVIDER_ARGS+=("$1") ;;
+    --claude|--codex|--opencode) PROVIDER_ARGS+=("$1") ;;
     --set-default=*) PROVIDER_ARGS+=("$1"); SETS_DEFAULT=1 ;;
     --set-default)
       if [ $# -lt 2 ]; then
-        echo "--set-default needs a value: claude or codex" >&2
+        echo "--set-default needs a value: claude, codex or opencode" >&2
         exit 1
       fi
       PROVIDER_ARGS+=("$1" "$2")

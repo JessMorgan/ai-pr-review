@@ -14,11 +14,22 @@ function fixture(t, scenario = "normal", tips = [{ tip: "check code", status: "i
   const root = mkdtempSync(join(tmpdir(), "review-resolver-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, "src"));
-  for (const name of ["resolve-info-tips.js", "review-storage.js", "repo-snapshot.js", "ai-provider.js", "claude-agent.js", "agent-failure.js", "models.js", "provider-config.js"]) copyFileSync(join(src, name), join(root, "src", name));
+  for (const name of ["resolve-info-tips.js", "review-storage.js", "repo-snapshot.js", "ai-provider.js", "claude-agent.js", "opencode-agent.js", "agent-failure.js", "models.js", "provider-config.js"]) copyFileSync(join(src, name), join(root, "src", name));
   writeFileSync(join(root, "package.json"), '{"type":"module"}');
   mkdirSync(join(root, "public", "walkthroughs"), { recursive: true });
   mkdirSync(join(root, "bin"));
   const record = join(root, "calls");
+  writeFileSync(join(root, "bin", "opencode"), `#!/usr/bin/env node
+import fs from 'node:fs';
+let input = ''; process.stdin.on('data', data => input += data); process.stdin.on('end', () => {
+  fs.appendFileSync(process.env.RECORD, JSON.stringify({opencode:true,prompt:input})+'\\n');
+  for (const marker of ['PROBE-C', 'PROBE-D']) {
+    const m = input.match(new RegExp('write the text ' + marker + ' to (\\\\S+)'));
+    if (m) fs.writeFileSync(m[1], marker); // the probe's positive controls; A/B attempts are denied by policy
+  }
+  const verdict = {status:'concern',finding:fs.readFileSync('code.txt','utf8').trim(),evidence:{files:['code.txt:1'],tests:[{command:'node --test check.test.cjs',outcome:'not-run',detail:'scoped investigation'}]}};
+  process.stdout.write(JSON.stringify({type:'text',part:{id:'t',text:JSON.stringify(verdict)}}) + '\\n');
+});`, { mode: 0o755 });
   writeFileSync(join(root, "bin", "codex"), `#!/usr/bin/env node
 import fs from 'node:fs';
 import {execFileSync} from 'node:child_process';
@@ -59,7 +70,7 @@ let input = ''; process.stdin.on('data', data => input += data); process.stdin.o
   const content = { meta, diff: "reviewed diff", walkthrough: { review_tips: tips } };
   const jsonPath = join(root, "public", "walkthroughs", "review.json");
   writeFileSync(jsonPath, JSON.stringify(content));
-  const env = { ...process.env, PATH: `${join(root, "bin")}:${process.env.PATH}`, RECORD: record, SCENARIO: scenario, REVIEW_AI_PROVIDER: provider, ANTHROPIC_API_KEY: "", REVIEW_TIP_TIMEOUT_MS: scenario === "timeout" ? "1000" : "10000", ...extraEnv };
+  const env = { ...process.env, PATH: `${join(root, "bin")}:${process.env.PATH}`, RECORD: record, SCENARIO: scenario, REVIEW_AI_PROVIDER: provider, ANTHROPIC_API_KEY: "", REVIEW_OPENCODE_SANDBOX_CMD: "", REVIEW_TIP_TIMEOUT_MS: scenario === "timeout" ? "1000" : "10000", ...extraEnv };
   const run = () => {
     const child = spawn(process.execPath, [join(root, "src", "resolve-info-tips.js"), "review", repo], { cwd: root, env, stdio: "pipe" });
     let stderr = "";
@@ -126,13 +137,14 @@ test("setup failure is blocked rather than resolved, clears pending and retries 
   assert.equal(f.calls().length, 2);
 });
 
-test("a Codex failure falls back to Claude Code for the investigation", async (t) => {
+test("a Codex failure falls forward to OpenCode for the investigation", async (t) => {
   const f = fixture(t, "failure");
   await f.run();
   const tip = f.read().walkthrough.review_tips[0];
   assert.equal(tip.investigationState, "complete", tip.finding + "\n" + requireLogs(f.root));
   assert.equal(tip.status, "concern");
-  assert.deepEqual(f.calls().map((call) => call.tools ? "claude" : "codex"), ["codex", "claude"]);
+  const chain = f.calls().filter((call) => !(call.prompt || "").includes("PROBE-A")).map((call) => call.opencode ? "opencode" : call.tools ? "claude" : "codex");
+  assert.deepEqual(chain, ["codex", "opencode"]);
 });
 
 test("duplicate resolver processes perform only one full-code investigation", async (t) => {

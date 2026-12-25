@@ -19,6 +19,7 @@ async function fixture(t) {
   const review = {
     meta: {
       source: "local",
+      aiProvider: "codex",
       title: "Algorithms",
       headSha: "a".repeat(40),
       baseSha: "b".repeat(40),

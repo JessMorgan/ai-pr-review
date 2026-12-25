@@ -1,10 +1,10 @@
 /**
  * Which AI provider a run uses, and the saved default behind it.
  *
- * Precedence: --claude/--codex > REVIEW_AI_PROVIDER > saved default. With no
+ * Precedence: --claude/--codex/--opencode > REVIEW_AI_PROVIDER > saved default. With no
  * saved default, an interactive terminal is asked once and the answer saved;
  * anything else falls back to Claude when an Anthropic key is available, then
- * to Codex when its CLI is on PATH.
+ * to Codex when its CLI is on PATH, then to OpenCode when its CLI is on PATH.
  *
  * bin/review runs this file as a CLI; the generator, tip resolver and dev
  * server import `resolveProviderSync`, which never prompts.
@@ -16,14 +16,14 @@ import { delimiter, dirname, join, resolve } from "path";
 import { createInterface } from "readline";
 import { fileURLToPath } from "url";
 
-export const PROVIDERS = ["claude", "codex"];
-const LABEL = { claude: "Claude", codex: "Codex" };
+export const PROVIDERS = ["claude", "codex", "opencode"];
+const LABEL = { claude: "Claude", codex: "Codex", opencode: "OpenCode" };
 const TOOL_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 export function normalizeProvider(value, source = "provider") {
   const provider = String(value || "").trim().toLowerCase();
   if (!PROVIDERS.includes(provider)) {
-    throw new Error(`Unsupported ${source}: "${value}". Expected "claude" or "codex".`);
+    throw new Error(`Unsupported ${source}: "${value}". Expected "claude", "codex", or "opencode".`);
   }
   return provider;
 }
@@ -40,7 +40,7 @@ export function readSavedProvider(env = process.env) {
   try {
     config = JSON.parse(readFileSync(path, "utf-8"));
   } catch (err) {
-    throw new Error(`Could not read ${path}: ${err.message}. Fix or delete it, or run: review --set-default claude|codex`);
+    throw new Error(`Could not read ${path}: ${err.message}. Fix or delete it, or run: review --set-default claude|codex|opencode`);
   }
   return config?.provider ? normalizeProvider(config.provider, `provider in ${path}`) : null;
 }
@@ -70,6 +70,10 @@ export function hasCodexCli(env = process.env) {
   return hasCli("codex", env);
 }
 
+export function hasOpencodeCli(env = process.env) {
+  return hasCli("opencode", env);
+}
+
 export function hasCli(name, env = process.env) {
   for (const dir of (env.PATH || "").split(delimiter)) {
     if (!dir) continue;
@@ -84,9 +88,11 @@ export function hasCli(name, env = process.env) {
 function fallbackProvider(env, toolRoot) {
   if (hasAnthropicKey(env, toolRoot)) return { provider: "claude", source: "fallback: Anthropic API key found" };
   if (hasCodexCli(env)) return { provider: "codex", source: "fallback: codex CLI found" };
+  if (hasOpencodeCli(env)) return { provider: "opencode", source: "fallback: opencode CLI found" };
   throw new Error(
     "No AI provider available: set ANTHROPIC_API_KEY (or add it to .env) for Claude, " +
-      "or install and log in to the Codex CLI. Then run: review --set-default claude|codex"
+      "install and log in to the Codex CLI, or install the OpenCode CLI (auth as configured). " +
+      "Then run: review --set-default claude|codex|opencode"
   );
 }
 
@@ -104,24 +110,28 @@ export function resolveProviderSync({ flag = null, env = process.env, toolRoot =
 async function askForDefault({ input, output, env, toolRoot }) {
   const claudeReady = hasAnthropicKey(env, toolRoot);
   const codexReady = hasCodexCli(env);
-  const suggested = claudeReady || !codexReady ? "claude" : "codex";
+  const opencodeReady = hasOpencodeCli(env);
+  const suggested = claudeReady ? "claude" : codexReady ? "codex" : opencodeReady ? "opencode" : "claude";
   const rl = createInterface({ input, output, terminal: false });
   const lines = rl[Symbol.asyncIterator]();
   output.write(
     "\nWhich AI should generate walkthroughs by default?\n" +
-      `  1) Claude — Anthropic API${claudeReady ? " (key found)" : " (needs ANTHROPIC_API_KEY)"}\n` +
-      `  2) Codex  — Codex CLI${codexReady ? " (found)" : " (not found on PATH)"}\n`
+      `  1) Claude   — Anthropic API${claudeReady ? " (key found)" : " (needs ANTHROPIC_API_KEY)"}\n` +
+      `  2) Codex    — Codex CLI${codexReady ? " (found)" : " (not found on PATH)"}\n` +
+      `  3) OpenCode — OpenCode CLI${opencodeReady ? " (found)" : " (not found on PATH)"}\n`
   );
+  const suggestNum = { claude: 1, codex: 2, opencode: 3 }[suggested];
   try {
     for (;;) {
-      output.write(`Choose 1 or 2 [${suggested === "claude" ? 1 : 2}]: `);
+      output.write(`Choose 1, 2 or 3 [${suggestNum}]: `);
       const { value, done } = await lines.next();
       if (done) return suggested;
       const answer = value.trim().toLowerCase();
       if (!answer) return suggested;
       if (answer === "1" || answer === "claude") return "claude";
       if (answer === "2" || answer === "codex") return "codex";
-      output.write("Please answer 1 (Claude) or 2 (Codex).\n");
+      if (answer === "3" || answer === "opencode") return "opencode";
+      output.write("Please answer 1 (Claude), 2 (Codex) or 3 (OpenCode).\n");
     }
   } finally {
     rl.close();
@@ -166,10 +176,10 @@ export function parseProviderArgs(argv) {
   let setDefault = null;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
-    if (arg === "--claude" || arg === "--codex") {
+    if (arg === "--claude" || arg === "--codex" || arg === "--opencode") {
       flag = arg.slice(2);
     } else if (arg === "--set-default") {
-      if (i + 1 >= argv.length) throw new Error("--set-default needs a value: claude or codex");
+      if (i + 1 >= argv.length) throw new Error("--set-default needs a value: claude, codex or opencode");
       setDefault = normalizeProvider(argv[++i], "--set-default value");
     } else if (arg.startsWith("--set-default=")) {
       setDefault = normalizeProvider(arg.slice("--set-default=".length), "--set-default value");
@@ -181,7 +191,7 @@ export function parseProviderArgs(argv) {
 }
 
 // CLI used by bin/review:
-//   node src/provider-config.js [--claude|--codex] [--set-default X]
+//   node src/provider-config.js [--claude|--codex|--opencode] [--set-default X]
 // prints the provider on stdout and the explanation line on stderr.
 async function main() {
   const { flag, setDefault, rest } = parseProviderArgs(process.argv.slice(2));

@@ -6,6 +6,7 @@ import { getTaskConfig } from "./models.js";
 import { hasCli, normalizeProvider, resolveProviderSync } from "./provider-config.js";
 import { QUOTA_EXHAUSTED } from "./agent-failure.js";
 import { runClaude } from "./claude-agent.js";
+import { runOpenCode } from "./opencode-agent.js";
 
 /**
  * An explicit value (e.g. the provider recorded in a walkthrough) wins;
@@ -16,18 +17,28 @@ export function resolveAIProvider(value) {
   return value ? normalizeProvider(value) : resolveProviderSync().provider;
 }
 
-export const AGENT_LABEL = { codex: "Codex", claude: "Claude Code" };
+export const AGENT_LABEL = { codex: "Codex", claude: "Claude Code", opencode: "OpenCode" };
+// Fallbacks move forward only: Claude -> Codex -> OpenCode. An earlier provider is
+// never a fallback target, and the Claude direct API never is either — a fallback
+// to Claude needs its CLI. Generation call sites pass `fallback: false`, pinning
+// the walkthrough to the provider recorded in its metadata.
+const FALLBACK_ORDER = ["claude", "codex", "opencode"];
+
+function fallbackCandidate(primary, env) {
+  const index = FALLBACK_ORDER.indexOf(primary);
+  return index >= 0 ? FALLBACK_ORDER.slice(index + 1).find((name) => hasCli(name, env)) || null : null;
+}
 
 /**
- * Runs a CLI agent task with the selected provider: `codex exec` or `claude -p`.
- * When that run fails, the same task runs once with the other CLI, if it is
- * installed, within what is left of the timeout. No fallback after an abort,
- * after text has streamed to the caller, or with REVIEW_AI_FALLBACK=off.
+ * Runs a CLI agent task with the selected provider: `codex exec`, `claude -p` or
+ * `opencode run`. When that run fails, the same task runs once with the first
+ * *later* provider in the fallback order, if its CLI is installed, within what is
+ * left of the timeout. No fallback after an abort, after text has streamed to the
+ * caller, or with REVIEW_AI_FALLBACK=off.
  */
 export async function runAgent({ provider, fallback = true, onFallback, ...options }) {
   const primary = resolveAIProvider(provider);
-  const secondary = primary === "claude" ? "codex" : "claude";
-  const run = (name, opts) => (name === "claude" ? runClaude(opts) : runCodex(opts));
+  const run = (name, opts) => (name === "claude" ? runClaude(opts) : name === "opencode" ? runOpenCode(opts) : runCodex(opts));
   const env = options.env || process.env;
   const deadline = options.timeoutMs === undefined ? null : Date.now() + options.timeoutMs;
   let streamed = false;
@@ -36,13 +47,16 @@ export async function runAgent({ provider, fallback = true, onFallback, ...optio
     return await run(primary, { ...options, onText });
   } catch (err) {
     const remaining = deadline === null ? undefined : deadline - Date.now();
-    if (!fallback || streamed || options.signal?.aborted || remaining <= 0 || env.REVIEW_AI_FALLBACK === "off" || !hasCli(secondary, env)) throw err;
+    const secondary = fallbackCandidate(primary, env);
+    if (!fallback || streamed || options.signal?.aborted || remaining <= 0 || env.REVIEW_AI_FALLBACK === "off" || !secondary) throw err;
     (onFallback || (({ error }) => console.warn(`${AGENT_LABEL[primary]} failed (${error.message}); trying ${AGENT_LABEL[secondary]}.`)))({ from: primary, to: secondary, error: err });
     try {
       return await run(secondary, { ...options, onText, ...(remaining === undefined ? {} : { timeoutMs: remaining }) });
     } catch (fallbackErr) {
       const combined = new Error(`${err.message}; ${AGENT_LABEL[secondary]} fallback also failed: ${fallbackErr.message}`);
-      combined.codexSetupFailure = Boolean((err.codexSetupFailure || err.quotaExhausted) && (fallbackErr.codexSetupFailure || fallbackErr.quotaExhausted));
+      const setupOf = (e) => Boolean(e.setupFailure || e.codexSetupFailure || e.quotaExhausted);
+      combined.codexSetupFailure = setupOf(err) && setupOf(fallbackErr);
+      combined.setupFailure = combined.codexSetupFailure;
       combined.quotaExhausted = Boolean(err.quotaExhausted && fallbackErr.quotaExhausted);
       throw combined;
     }

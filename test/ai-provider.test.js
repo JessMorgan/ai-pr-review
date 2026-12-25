@@ -285,8 +285,13 @@ function addFakeClaude(dir, body = `process.stdout.write(JSON.stringify({ type: 
   chmodSync(join(dir, "claude"), 0o755);
 }
 
-test("an exhausted Codex plan is not retried and the task falls back to Claude Code", async () => {
-  const fake = fakeCodex(`fs.appendFileSync(process.env.ATTEMPTS, "x");
+// An OpenCode stand-in: the runner pipes the prompt over stdin and closes it.
+function addFakeOpencode(dir, body = `console.log(JSON.stringify({ type: "text", part: { id: "t1", type: "text", text: "from opencode" } }));`) {
+  writeFileSync(join(dir, "opencode"), `#!/usr/bin/env node\nimport fs from 'node:fs';\nfs.appendFileSync(${JSON.stringify(join(dir, "opencode-calls"))}, 'x');\n${body}\n`);
+  chmodSync(join(dir, "opencode"), 0o755);
+}
+
+test("a quota-exhausted Codex run falls forward to OpenCode, never back to Claude", async () => {  const fake = fakeCodex(`fs.appendFileSync(process.env.ATTEMPTS, "x");
     ${send({ type: "turn.failed", error: { message: "429 Too Many Requests: You've hit your usage limit. Upgrade to Pro or try again later." } })}
     process.exitCode = 1;`);
   const attempts = join(fake.dir, "attempts");
@@ -297,11 +302,12 @@ test("an exhausted Codex plan is not retried and the task falls back to Claude C
     assert.equal(readFileSync(attempts, "utf8"), "x");
 
     addFakeClaude(fake.dir);
+    addFakeOpencode(fake.dir);
     const fallbacks = [];
     const text = await runAgent({ provider: "codex", userPrompt: "x", cwd: fake.dir, env, retryDelaysMs: [1, 1], onFallback: f => fallbacks.push(`${f.from}->${f.to}`) });
-    assert.equal(text, "from claude");
-    assert.deepEqual(fallbacks, ["codex->claude"]);
-    assert.equal(readFileSync(join(fake.dir, "claude-calls"), "utf8"), "x");
+    assert.equal(text, "from opencode");
+    assert.deepEqual(fallbacks, ["codex->opencode"]);
+    assert.ok(!existsSync(join(fake.dir, "claude-calls")), "the forward-only chain must not route Codex failures back to Claude");
   } finally { fake.cleanup(); }
 });
 
@@ -317,8 +323,8 @@ test("fallback is skipped after streamed text or when disabled, and a double fai
     assert.equal(claudeCalls(), 0);
     await assert.rejects(runAgent({ provider: "codex", userPrompt: "x", cwd: fake.dir, env: { ...env, REVIEW_AI_FALLBACK: "off" } }), /server exploded/);
     assert.equal(claudeCalls(), 0);
-    await assert.rejects(runAgent({ provider: "codex", userPrompt: "x", cwd: fake.dir, env, onFallback: () => {} }), err => {
-      assert.match(err.message, /server exploded; Claude Code fallback also failed: .*Credit balance is too low/);
+    await assert.rejects(runAgent({ provider: "claude", userPrompt: "x", cwd: fake.dir, env, onFallback: () => {} }), err => {
+      assert.match(err.message, /Credit balance is too low; Codex fallback also failed: .*server exploded/);
       return true;
     });
     assert.equal(claudeCalls(), 1);
@@ -439,4 +445,57 @@ test('Codex activity summarizes source commands without passing command or sourc
     await fake.run({onActivity:event=>activity.push(event)});
     assert.deepEqual(activity,[{type:'command-started'},{type:'command-completed'}]);
   } finally { fake.cleanup(); }
+});
+
+test("OpenCode failures never route to another provider", async () => {
+  const fake = fakeCodex("process.exitCode = 0;");
+  addFakeOpencode(fake.dir, `console.log(JSON.stringify({ type: "error", error: { type: "unknown", message: "model unavailable: hi-c/missing" } }));
+    process.exitCode = 1;`);
+  try {
+    await assert.rejects(
+      runAgent({ provider: "opencode", userPrompt: "x", cwd: fake.dir, env: { PATH: fake.dir }, onFallback: () => { throw new Error("must not fall back"); } }),
+      err => /model unavailable/.test(err.message) && err.setupFailure === true && /check REVIEW_OPENCODE_MODEL/.test(err.message)
+    );
+  } finally { fake.cleanup(); }
+});
+
+test("Claude-primary falls to Codex; with Codex absent it falls to OpenCode", async () => {
+  const fake = fakeCodex(`${send({ type: "turn.failed", error: { message: "server exploded" } })} process.exitCode = 1;`);
+  addFakeClaude(fake.dir, `process.stdout.write(JSON.stringify({ type: "result", subtype: "error", is_error: true, result: "upstream 500" }) + "\\n");`);
+  addFakeOpencode(fake.dir);
+  const fallbacks = [];
+  try {
+    await assert.rejects(
+      runAgent({ provider: "claude", userPrompt: "x", cwd: fake.dir, env: { PATH: fake.dir }, onFallback: f => fallbacks.push(`${f.from}->${f.to}`) }),
+      /Credit balance is too low|upstream 500; Codex fallback also failed: .*server exploded/
+    );
+    assert.deepEqual(fallbacks, ["claude->codex"]);
+
+    rmSync(join(fake.dir, "codex"));
+    const text2 = await runAgent({ provider: "claude", userPrompt: "x", cwd: fake.dir, env: { PATH: fake.dir }, onFallback: f => fallbacks.push(`${f.from}->${f.to}`) });
+    assert.equal(text2, "from opencode");
+    assert.deepEqual(fallbacks, ["claude->codex", "claude->opencode"]);
+  } finally { fake.cleanup(); }
+});
+
+test("fallback: false pins the provider even when a later CLI exists", async () => {
+  const fake = fakeCodex(`${send({ type: "turn.failed", error: { message: "server exploded" } })} process.exitCode = 1;`);
+  addFakeOpencode(fake.dir);
+  try {
+    await assert.rejects(
+      runAgent({ provider: "codex", userPrompt: "x", cwd: fake.dir, env: { PATH: fake.dir }, fallback: false, onFallback: () => { throw new Error("must not fall back"); } }),
+      /server exploded/
+    );
+    assert.ok(!existsSync(join(fake.dir, "opencode-calls")));
+  } finally { fake.cleanup(); }
+});
+
+test("OpenCode task config defaults to the pinned Muse reference with no variant", () => {
+  assert.deepEqual(getTaskConfig("opencode", "generation", {}), { model: "hi-c/hi-c/muse-glimmer-1.5:30b", effort: null });
+  assert.deepEqual(
+    getTaskConfig("opencode", "chat", { REVIEW_OPENCODE_CHAT_MODEL: "anthropic/claude-opus-5-5", REVIEW_OPENCODE_CHAT_EFFORT: "high" }),
+    { model: "anthropic/claude-opus-5-5", effort: "high" }
+  );
+  assert.throws(() => getTaskConfig("opencode", "nope"), /Unsupported AI task: nope/);
+  assert.throws(() => getTaskConfig("gemini", "chat"), /Unsupported AI provider: gemini/);
 });
