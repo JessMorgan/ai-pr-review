@@ -136,7 +136,13 @@ export function buildRunConfig(task, { cwd, env, toolRoot = TOOL_ROOT }) {
   }
   const config = {};
   if (global?.providers) config.providers = global.providers;
-  const skills = [join(toolRoot, "skills")];
+  // skills-opencode/ holds the OpenCode form of the tool's skills, whose
+  // frontmatter carries opencode/autoinvoke:false. Registering skills/ instead
+  // would auto-advertise review-code-since (its shared SKILL.md has no opencode
+  // opt-out), violating the explicit-invocation-only contract. OpenCode does not
+  // search inside a directory that has its own SKILL.md, so the claude/ subdir
+  // under skills/ is never separately discovered either.
+  const skills = [join(toolRoot, "skills-opencode")];
   const globalSkills = globalDir(env, "skills");
   if (globalSkills && existsSync(globalSkills)) skills.push(globalSkills);
   config.skills = skills;

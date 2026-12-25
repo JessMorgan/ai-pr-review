@@ -78,7 +78,7 @@ test("injected config: user providers copied, plugin/MCP/permission keys exclude
   assert.deepEqual(config.providers, { "hi-c": { package: "aisdk:@ai-sdk/openai-compatible", settings: { baseURL: "https://litellm.test/v1" }, models: { "hi-c/muse-glimmer-1.5:30b": {} } } });
   assert.equal(config.plugin, undefined);
   assert.equal(config.mcp, undefined);
-  assert.deepEqual(config.skills, ["/tool/skills", join(configDir, "skills")]);
+  assert.deepEqual(config.skills, ["/tool/skills-opencode", join(configDir, "skills")]);
   const denied = new Set(config.policies.filter(p => p.effect === "deny").map(p => p.action + ":" + p.resource));
   for (const risky of ["tool.use:edit:*", "tool.use:write:*", "tool.use:shell:*", "tool.use:bash:*"]) assert.ok(denied.has(risky), `${risky} must be a hard policy deny`);
   rmSync(home, { recursive: true, force: true });
@@ -396,4 +396,18 @@ test("a run that exits successfully without any text rejects", async () => {
   try {
     await assert.rejects(fake.run(), /without a readable final response/);
   } finally { fake.cleanup(); }
+});
+
+test("the opencode --since skill variant registers explicitly and points at the shared workflow", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { dirname, join, resolve } = await import("node:path");
+  const file = join(process.cwd(), "skills-opencode", "review-code-since", "SKILL.md");
+  const body = readFileSync(file, "utf8");
+  const front = body.split("---")[1];
+  assert.match(front, /^name:[ ]*review-code-since$/m, "skill ID must be exactly review-code-since");
+  assert.match(front, /opencode\/autoinvoke:[ ]*false/, "explicit-invocation-only contract");
+  const pointer = body.match(/`((?:\.{1,2}\/)+[^`]*)`/);
+  assert.ok(pointer, "body must reference the shared workflow by a relative path");
+  const shared = resolve(dirname(file), pointer[1]);
+  assert.ok(readFileSync(shared, "utf8").includes("changes since"), "the referenced pointer target must resolve to the shared workflow");
 });
