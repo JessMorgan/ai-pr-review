@@ -25,7 +25,7 @@ For the interactive viewer:
 review-code https://github.com/OWNER/REPO/pull/NUMBER --since 'review:LOGIN'
 ```
 
-`review` is an equivalent command. Choose `--claude` when Claude is requested, `--codex` when Codex is requested; otherwise retain the user's configured provider.
+`review` is an equivalent command. Choose `--claude`, `--codex` or `--opencode` when that provider is requested; otherwise retain the user's configured provider.
 
 For a standalone report without starting a viewer, invoke the generator directly, preserving the invoking repository:
 
@@ -34,7 +34,7 @@ REVIEW_ORIGINAL_CWD="$PWD" \
   node /Users/stian/src/review-tool/src/generate.js "$PR_URL" --since "$POINT"
 ```
 
-The generator retains the configured provider. Set `REVIEW_AI_PROVIDER=claude` or `REVIEW_AI_PROVIDER=codex` only when explicitly requested. Capture the returned `Slug:` and export that exact artifact:
+The generator retains the configured provider. Set `REVIEW_AI_PROVIDER` to `claude`, `codex` or `opencode` only when explicitly requested. Capture the returned `Slug:` and export that exact artifact:
 
 ```sh
 node /Users/stian/src/review-tool/src/export-static.js "$SLUG" --output "$OUTPUT_HTML"
